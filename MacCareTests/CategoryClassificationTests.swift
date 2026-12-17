@@ -71,6 +71,8 @@ struct CategoryClassificationTests {
         #expect(policy.classify(home.path("Library/Developer/Xcode/DerivedData/App-xyz/Build")) == .insideCleanableItem(ruleID: "xcode.derivedData"))
         #expect(policy.classify(home.path(".gradle/caches/build-cache-1/abc123")) == .cleanableItem(ruleID: "gradle.buildCache"))
         #expect(policy.classify(home.path("Library/Caches/com.apple.dt.Xcode/Downloads")) == .cleanableItem(ruleID: "cache.xcode"))
+        #expect(policy.classify(home.path(".npm/_cacache")) == .cleanableRoot(ruleID: "devcache.npmCache"))
+        #expect(policy.classify(home.path("Library/Developer/Xcode/iOS DeviceSupport")) == .cleanableRoot(ruleID: "xcode.deviceSupport.ios"))
     }
 
     @Test("Cache non verificate e dati Gradle gestiti da Gradle restano solo diagnostica", arguments: [
@@ -78,7 +80,11 @@ struct CategoryClassificationTests {
         "Library/Caches/JetBrains/WebStorm2026.2",
         ".gradle/caches/modules-2",
         ".gradle/caches/transforms-4",
-        ".npm/_cacache",
+        ".npm/content-v2",
+        ".npm/_logs",
+        ".cache/codex-runtimes",
+        "Library/Caches/Cypress/15.18.1",
+        "Library/Caches/org.swift.swiftpm/manifests",
     ])
     func unverifiedPathsAreUnclassified(relative: String) {
         #expect(policy.classify(home.path(relative)) == .unclassified)

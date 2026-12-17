@@ -42,6 +42,14 @@ enum DebugAutomation {
             try? await Task.sleep(for: .seconds(1.2))
             capture(directory, "20b-detail-systemData")
             model.detailPath = NavigationPath()
+            model.openCategory(.deviceSupport)
+            try? await Task.sleep(for: .seconds(1.2))
+            capture(directory, "20c-detail-deviceSupport")
+            model.detailPath = NavigationPath()
+            model.openCategory(.developerCaches)
+            try? await Task.sleep(for: .seconds(1.2))
+            capture(directory, "20d-detail-developerCaches")
+            model.detailPath = NavigationPath()
 
             // Selezione e conferma finale, senza eseguire nulla.
             if let first = model.actionableCategories.first(where: { model.isSelectable($0) }) {

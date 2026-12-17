@@ -370,7 +370,7 @@ private struct SystemInsightsList: View {
                                 .fixedSize(horizontal: false, vertical: true)
                         }
                         Spacer(minLength: Spacing.sm)
-                        Button("Dettagli") { model.openCategory(.systemData) }
+                        Button("Dettagli") { model.openCategory(insight.category) }
                             .buttonStyle(.link)
                     }
                     .padding(.horizontal, Spacing.md)

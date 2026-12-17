@@ -8,6 +8,8 @@ struct CatalogContext: Sendable {
     var pnpmStorePath: URL?
     var homeDotDirectories: [URL] = []
     var includeOtherAppContainers = false
+    /// Cartella privata dell'utente in `/var/folders` (solo misurazione).
+    var userTemporaryRoot: URL?
 
     var home: URL { policy.home }
 }
@@ -61,6 +63,40 @@ enum CategoryCatalog {
             safety: .redownload,
             section: .development,
             locations: policy.rules(for: .xcodeDerivedData).map { cleanable($0) },
+            action: .removeContents
+        ))
+
+        // 2b. Simboli dei dispositivi (DeviceSupport)
+        result.append(CleanupCategory(
+            id: .deviceSupport,
+            title: "Simboli dei dispositivi",
+            symbol: "iphone.and.arrow.forward",
+            summary: "Simboli di debug delle versioni di sistema superate.",
+            details: "Quando colleghi un iPhone, un Apple Watch o un Apple TV, Xcode copia i simboli di debug della sua versione di sistema (diversi GB ciascuna). A ogni aggiornamento se ne aggiunge una nuova cartella e le precedenti restano. MacCare conserva la versione più recente di ogni dispositivo e propone solo quelle superate; le cartelle con un nome non riconosciuto non vengono toccate. La pulizia viene saltata se Xcode è aperto.",
+            risks: [
+                "Se ricolleghi un dispositivo con una versione rimossa, Xcode ricopierà i simboli (alcuni minuti).",
+                "Senza simboli locali il debug su quel dispositivo resta in attesa finché la copia non termina.",
+            ],
+            safety: .redownload,
+            section: .development,
+            locations: policy.rules(for: .deviceSupport).map { cleanable($0) },
+            action: .removeContents
+        ))
+
+        // 2c. Cache degli strumenti di sviluppo
+        result.append(CleanupCategory(
+            id: .developerCaches,
+            title: "Cache strumenti di sviluppo",
+            symbol: "shippingbox.and.arrow.backward",
+            summary: "Pacchetti scaricati da SwiftPM, npm, uv, CocoaPods, pip, DotSlash e Homebrew.",
+            details: "Cache di download degli strumenti di sviluppo: ogni strumento riscarica ciò che serve alla successiva installazione o build. Equivale ai comandi ufficiali (`swift package purge-cache`, `npm cache clean --force`, `uv cache clean`, `pod cache clean --all`, `pip cache purge`). Ogni cache viene saltata se lo strumento, o un programma avviato da quella cache (es. un server MCP lanciato con npx o uvx), è in esecuzione. Le dipendenze già installate nei progetti non vengono toccate.",
+            risks: [
+                "La prossima installazione o risoluzione dei pacchetti riscaricherà ciò che serve e sarà più lenta.",
+                "Senza rete non sarà possibile reinstallare pacchetti non più in cache.",
+            ],
+            safety: .redownload,
+            section: .development,
+            locations: policy.rules(for: .developerCaches).map { cleanable($0) },
             action: .removeContents
         ))
 
@@ -138,8 +174,6 @@ enum CategoryCatalog {
 
         // 6. Altre directory grandi (diagnostica)
         var diagnostic: [LocationSpec] = [
-            LocationSpec(id: "diag.deviceSupport", title: "Xcode iOS DeviceSupport", url: url("Library/Developer/Xcode/iOS DeviceSupport"), kind: .analysisOnly, wantsBreakdown: true,
-                         note: "Simboli copiati dai dispositivi collegati. Gestibili da Xcode (Devices and Simulators)."),
             LocationSpec(id: "diag.logs", title: "Log utente (~/Library/Logs)", url: url("Library/Logs"), kind: .analysisOnly, wantsBreakdown: true),
         ]
         diagnostic.append(contentsOf: context.homeDotDirectories.map { dir in
@@ -182,7 +216,10 @@ enum CategoryCatalog {
                 LocationSpec(id: "sys.simCaches", title: "Cache dei runtime dei simulatori", url: system("Library/Developer/CoreSimulator/Caches"), kind: .protected, wantsBreakdown: true,
                              note: "Ricreate automaticamente dal sistema quando servono."),
                 LocationSpec(id: "sys.vm", title: "Swap e immagine di sospensione", url: system("private/var/vm"), kind: .protected, wantsBreakdown: true),
-            ],
+            ] + (context.userTemporaryRoot.map { root in
+                [LocationSpec(id: "sys.userTemp", title: "File temporanei dell'utente", url: root, kind: .protected, wantsBreakdown: true,
+                              note: "Cartella privata di macOS (/var/folders) con file temporanei e cache di sistema dell'utente. macOS la svuota da solo, soprattutto al riavvio.")]
+            } ?? []),
             action: .none(reason: "Gestiti da macOS: solo analisi")
         ))
 
@@ -209,7 +246,9 @@ enum CategoryCatalog {
             risks: ["Rimuovere dati da qui può causare la perdita di documenti, profili o account."],
             safety: .protected,
             section: .protected,
-            locations: [LocationSpec(id: "appSupport", title: "~/Library/Application Support", url: url("Library/Application Support"), kind: .protected, wantsBreakdown: true)],
+            locations: [
+                LocationSpec(id: "appSupport", title: "~/Library/Application Support", url: url("Library/Application Support"), kind: .protected, wantsBreakdown: true),
+            ] + ideLocations(base: "Library/Application Support", kind: .protected, idPrefix: "appSupport", url: url),
             action: .none(reason: "Dati delle applicazioni protetti")
         ))
 
@@ -222,7 +261,9 @@ enum CategoryCatalog {
             risks: ["Non tutte le cache sono davvero temporanee: alcune app vi salvano dati importanti."],
             safety: .analysisOnly,
             section: .diagnostic,
-            locations: [LocationSpec(id: "libraryCaches", title: "~/Library/Caches", url: url("Library/Caches"), kind: .analysisOnly, wantsBreakdown: true)],
+            locations: [
+                LocationSpec(id: "libraryCaches", title: "~/Library/Caches", url: url("Library/Caches"), kind: .analysisOnly, wantsBreakdown: true),
+            ] + ideLocations(base: "Library/Caches", kind: .analysisOnly, idPrefix: "libraryCaches", url: url),
             action: .none(reason: "Solo analisi: la cartella non viene mai pulita in blocco")
         ))
 
@@ -269,5 +310,16 @@ enum CategoryCatalog {
         ))
 
         return result
+    }
+
+    /// Fornitori di IDE basati su IntelliJ che creano una cartella per ogni versione
+    /// (es. `WebStorm2026.1`, `AndroidStudio2025.2.2`).
+    static let ideVendorDirectories = ["JetBrains", "Google"]
+
+    /// Cartelle dei fornitori di IDE misurate per versione, per individuare le versioni superate.
+    static func ideLocations(base: String, kind: LocationKind, idPrefix: String, url: (String) -> URL) -> [LocationSpec] {
+        ideVendorDirectories.map { vendor in
+            LocationSpec(id: "\(idPrefix).ide.\(vendor)", title: "~/\(base)/\(vendor)", url: url("\(base)/\(vendor)"), kind: kind, wantsBreakdown: true)
+        }
     }
 }

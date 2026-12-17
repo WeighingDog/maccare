@@ -4,8 +4,8 @@ import Foundation
 enum ProcessMatcher: Sendable, Hashable {
     /// Nome dell'eseguibile (ultimo componente del percorso di `comm`).
     case executable(String)
-    /// La riga di comando contiene la stringa indicata.
-    case argumentContains(String)
+    /// La riga di comando contiene la stringa indicata (`label`: nome mostrato all'utente).
+    case argumentContains(String, label: String? = nil)
     /// Un token della riga di comando ha come ultimo componente `name` (anche `.js/.cjs/.mjs`).
     case tokenNamed(String)
 
@@ -18,7 +18,7 @@ enum ProcessMatcher: Sendable, Hashable {
         switch self {
         case .executable:
             return false
-        case .argumentContains(let needle):
+        case .argumentContains(let needle, _):
             return commandLine.contains(needle)
         case .tokenNamed(let name):
             let accepted: Set<String> = [name, "\(name).js", "\(name).cjs", "\(name).mjs"]
@@ -32,7 +32,7 @@ enum ProcessMatcher: Sendable, Hashable {
     var displayName: String {
         switch self {
         case .executable(let name), .tokenNamed(let name): name
-        case .argumentContains(let needle): needle
+        case .argumentContains(let needle, let label): label ?? needle
         }
     }
 }
@@ -42,6 +42,10 @@ struct ForbiddenContentPolicy: Sendable, Hashable {
     var rejectGitRepositories: Bool
     /// Estensioni (minuscole) di file o pacchetti che non devono mai essere rimossi.
     var extensions: Set<String>
+    /// Posizioni esatte, relative alla radice autorizzata, in cui un repository Git è una copia
+    /// gestita da uno strumento (es. i pacchetti Swift clonati da Xcode). Ogni componente è un nome
+    /// esatto oppure `*` (un solo componente qualsiasi). Altrove un repository resta un motivo di salto.
+    var allowedGitRepositoryPatterns: [[String]] = []
 
     static let standard = ForbiddenContentPolicy(
         rejectGitRepositories: true,
@@ -50,10 +54,97 @@ struct ForbiddenContentPolicy: Sendable, Hashable {
 
     /// I prodotti di build in DerivedData contengono copie `embedded.mobileprovision` generate da Xcode:
     /// gli originali vivono in percorsi protetti (`~/Library/MobileDevice`, `Xcode/UserData`).
+    /// Xcode clona le dipendenze Swift Package in `<progetto>/SourcePackages/checkouts` (working copy)
+    /// e `<progetto>/SourcePackages/repositories` (mirror bare): sono copie riscaricabili, non repository dell'utente.
     static let derivedData = ForbiddenContentPolicy(
         rejectGitRepositories: true,
-        extensions: ["xcarchive", "ipa", "provisionprofile", "p12", "cer", "keychain", "keychain-db"]
+        extensions: ["xcarchive", "ipa", "provisionprofile", "p12", "cer", "keychain", "keychain-db"],
+        allowedGitRepositoryPatterns: [
+            ["*", "SourcePackages", "checkouts", "*"],
+            ["*", "SourcePackages", "repositories", "*"],
+        ]
     )
+
+    /// Cache globale di SwiftPM: ogni figlio di `repositories` è un mirror bare gestito da SwiftPM.
+    static let swiftPMRepositories = ForbiddenContentPolicy(
+        rejectGitRepositories: true,
+        extensions: standard.extensions,
+        allowedGitRepositoryPatterns: [["*"]]
+    )
+
+    /// `true` se un repository Git trovato in `relativeComponents` (relativi alla radice autorizzata,
+    /// a partire dal nome dell'elemento) è una copia gestita da uno strumento.
+    func allowsGitRepository(at relativeComponents: [String]) -> Bool {
+        allowedGitRepositoryPatterns.contains { pattern in
+            pattern.count == relativeComponents.count
+                && zip(pattern, relativeComponents).allSatisfy { $0 == "*" || $0 == $1 }
+        }
+    }
+}
+
+/// Figli di una radice autorizzata da non proporre mai, anche se la policy ne consentirebbe la rimozione.
+/// Riduce soltanto ciò che viene pianificato: non amplia mai la allowlist.
+enum RetentionPolicy: Sendable, Hashable {
+    /// Tutti i figli diretti sono candidati.
+    case none
+    /// Cartelle DeviceSupport di Xcode: conserva la versione più recente di ogni dispositivo e
+    /// propone solo le versioni superate. I nomi non riconosciuti non vengono mai proposti.
+    case keepNewestPerDevice
+
+    /// Sottoinsieme di `names` che può essere proposto per la rimozione.
+    func removableNames(_ names: [String]) -> Set<String> {
+        switch self {
+        case .none:
+            return Set(names)
+        case .keepNewestPerDevice:
+            var newest: [String: (DeviceSupportFolder, String)] = [:]
+            var parsed: [(DeviceSupportFolder, String)] = []
+            for name in names {
+                guard let folder = DeviceSupportFolder(name) else { continue }
+                parsed.append((folder, name))
+                if let current = newest[folder.device], !(current.0 < folder) { continue }
+                newest[folder.device] = (folder, name)
+            }
+            let kept = Set(newest.values.map(\.1))
+            return Set(parsed.map(\.1)).subtracting(kept)
+        }
+    }
+}
+
+/// Nome di una cartella DeviceSupport di Xcode, ad esempio `iPhone18,1 27.3 (24C5058a)`
+/// oppure, nelle versioni meno recenti di Xcode, `17.0 (21A329) arm64e`.
+struct DeviceSupportFolder: Sendable, Hashable, Comparable {
+    /// Identificatore del modello (`iPhone18,1`), vuoto per il formato senza modello.
+    let device: String
+    let version: SemanticVersion
+    let build: String
+
+    init?(_ name: String) {
+        let parts = name.split(separator: " ", omittingEmptySubsequences: true).map(String.init)
+        guard !parts.isEmpty else { return nil }
+        var index = 0
+        var device = ""
+        if parts[0].contains(",") {
+            device = parts[0]
+            index = 1
+        }
+        guard parts.count >= index + 2,
+              parts[index].allSatisfy({ $0.isNumber || $0 == "." }),
+              let version = SemanticVersion(parts[index]) else { return nil }
+        let buildToken = parts[index + 1]
+        guard buildToken.hasPrefix("("), buildToken.hasSuffix(")"), buildToken.count > 2 else { return nil }
+        let build = String(buildToken.dropFirst().dropLast())
+        guard build.allSatisfy({ $0.isLetter || $0.isNumber }), build.first?.isNumber == true else { return nil }
+        self.device = device
+        self.version = version
+        self.build = build
+    }
+
+    static func < (lhs: DeviceSupportFolder, rhs: DeviceSupportFolder) -> Bool {
+        if lhs.version != rhs.version { return lhs.version < rhs.version }
+        // Confronto numerico dei build Apple: 24C5037i < 24C5049f < 24C5058a.
+        return lhs.build.compare(rhs.build, options: [.numeric, .caseInsensitive]) == .orderedAscending
+    }
 }
 
 /// Regola della allowlist: identifica una radice i cui figli diretti possono essere rimossi.
@@ -69,6 +160,7 @@ struct AllowRule: Identifiable, Sendable, Hashable {
     /// Nomi di figli che non vengono mai rimossi.
     let excludedChildNames: Set<String>
     let forbiddenContent: ForbiddenContentPolicy
+    let retention: RetentionPolicy
     let safety: SafetyLevel
     let note: String
 
@@ -81,6 +173,7 @@ struct AllowRule: Identifiable, Sendable, Hashable {
         blockingProcesses: [ProcessMatcher] = [],
         excludedChildNames: Set<String> = [],
         forbiddenContent: ForbiddenContentPolicy = .standard,
+        retention: RetentionPolicy = .none,
         safety: SafetyLevel = .recreatable,
         note: String
     ) {
@@ -92,6 +185,7 @@ struct AllowRule: Identifiable, Sendable, Hashable {
         self.blockingProcesses = blockingProcesses
         self.excludedChildNames = excludedChildNames.union([".DS_Store"])
         self.forbiddenContent = forbiddenContent
+        self.retention = retention
         self.safety = safety
         self.note = note
     }
@@ -462,6 +556,132 @@ extension SafetyPolicy {
             safety: .redownload,
             note: "Definizioni di tipo scaricate da tsserver per l'acquisizione automatica dei tipi."
         ),
+    ] + deviceSupportRules + developerCacheRules
+
+    // MARK: Simboli dei dispositivi
+
+    /// Una regola per piattaforma. Viene conservata la versione più recente di ogni dispositivo:
+    /// Xcode ricopia i simboli dal dispositivo quando lo colleghi con una versione di sistema nuova.
+    static let deviceSupportRules: [AllowRule] = [
+        ("ios", "iOS"), ("watchos", "watchOS"), ("tvos", "tvOS"), ("visionos", "visionOS"),
+    ].map { id, platform in
+        AllowRule(
+            id: "xcode.deviceSupport.\(id)",
+            category: .deviceSupport,
+            title: "\(platform) DeviceSupport",
+            rootRelativePath: "Library/Developer/Xcode/\(platform) DeviceSupport",
+            blockingBundleIDs: ["com.apple.dt.Xcode"],
+            blockingProcesses: [.executable("xcodebuild"), .executable("devicectl")],
+            retention: .keepNewestPerDevice,
+            safety: .redownload,
+            note: "Simboli di debug copiati dai dispositivi collegati. Viene conservata la versione più recente di ogni dispositivo."
+        )
+    }
+
+    // MARK: Cache degli strumenti di sviluppo
+
+    static let swiftPMProcesses: [ProcessMatcher] = xcodeBuildProcesses + [
+        .executable("swift-package"),
+        .executable("swift-run"),
+        .executable("swift-test"),
+    ]
+
+    static let npmProcesses: [ProcessMatcher] = [
+        .executable("npm"),
+        .executable("npx"),
+        .tokenNamed("npm"),
+        .tokenNamed("npx"),
+        .tokenNamed("npm-cli"),
+        .tokenNamed("npx-cli"),
+    ]
+
+    static let developerCacheRules: [AllowRule] = [
+        AllowRule(
+            id: "devcache.swiftpmRepositories",
+            category: .developerCaches,
+            title: "Mirror dei pacchetti Swift",
+            rootRelativePath: "Library/Caches/org.swift.swiftpm/repositories",
+            blockingBundleIDs: ["com.apple.dt.Xcode"],
+            blockingProcesses: swiftPMProcesses,
+            forbiddenContent: .swiftPMRepositories,
+            safety: .redownload,
+            note: "Copie Git dei pacchetti Swift condivise fra i progetti (equivale a `swift package purge-cache`). Riscaricate alla prossima risoluzione."
+        ),
+        AllowRule(
+            id: "devcache.swiftpmArtifacts",
+            category: .developerCaches,
+            title: "Binari dei pacchetti Swift",
+            rootRelativePath: "Library/Caches/org.swift.swiftpm/artifacts",
+            blockingBundleIDs: ["com.apple.dt.Xcode"],
+            blockingProcesses: swiftPMProcesses,
+            safety: .redownload,
+            note: "XCFramework binari scaricati da SwiftPM. Riscaricati alla prossima risoluzione."
+        ),
+        AllowRule(
+            id: "devcache.cocoapods",
+            category: .developerCaches,
+            title: "Cache di CocoaPods",
+            rootRelativePath: "Library/Caches/CocoaPods",
+            blockingProcesses: [.executable("pod"), .tokenNamed("pod")],
+            safety: .redownload,
+            note: "Pod scaricati (equivale a `pod cache clean --all`). I repository delle specifiche in ~/.cocoapods non vengono toccati."
+        ),
+        AllowRule(
+            id: "devcache.npmCache",
+            category: .developerCaches,
+            title: "Cache di npm",
+            rootRelativePath: ".npm/_cacache",
+            blockingProcesses: npmProcesses,
+            safety: .redownload,
+            note: "Pacchetti scaricati da npm (equivale a `npm cache clean --force`)."
+        ),
+        AllowRule(
+            id: "devcache.npx",
+            category: .developerCaches,
+            title: "Pacchetti installati da npx",
+            rootRelativePath: ".npm/_npx",
+            // Server MCP e strumenti avviati con npx girano direttamente da questa cartella.
+            blockingProcesses: npmProcesses + [.argumentContains("/.npm/_npx/", label: "programma avviato con npx")],
+            safety: .redownload,
+            note: "Pacchetti temporanei di `npx`, riscaricati al prossimo utilizzo. Saltata se un programma avviato con npx è in esecuzione."
+        ),
+        AllowRule(
+            id: "devcache.uv",
+            category: .developerCaches,
+            title: "Cache di uv",
+            rootRelativePath: ".cache/uv",
+            blockingProcesses: [.executable("uv"), .executable("uvx"), .argumentContains("/.cache/uv/", label: "strumento avviato con uvx")],
+            excludedChildNames: ["CACHEDIR.TAG", ".gitignore", ".lock"],
+            safety: .redownload,
+            note: "Pacchetti Python scaricati da uv (equivale a `uv cache clean`). Saltata se uv o uno strumento avviato con uvx è in esecuzione."
+        ),
+        AllowRule(
+            id: "devcache.pip",
+            category: .developerCaches,
+            title: "Cache di pip",
+            rootRelativePath: "Library/Caches/pip",
+            blockingProcesses: [.tokenNamed("pip"), .tokenNamed("pip3")],
+            safety: .redownload,
+            note: "Pacchetti Python scaricati da pip (equivale a `pip cache purge`)."
+        ),
+        AllowRule(
+            id: "devcache.dotslash",
+            category: .developerCaches,
+            title: "Cache di DotSlash",
+            rootRelativePath: "Library/Caches/dotslash",
+            blockingProcesses: [.executable("dotslash"), .argumentContains("/Library/Caches/dotslash/", label: "DotSlash")],
+            safety: .redownload,
+            note: "Strumenti scaricati da DotSlash (es. Hermes per React Native), riscaricati al primo utilizzo."
+        ),
+        AllowRule(
+            id: "devcache.homebrew",
+            category: .developerCaches,
+            title: "Download di Homebrew",
+            rootRelativePath: "Library/Caches/Homebrew",
+            blockingProcesses: [.tokenNamed("brew"), .argumentContains("/Homebrew/brew.sh", label: "Homebrew")],
+            safety: .redownload,
+            note: "Pacchetti scaricati da Homebrew (equivale a `brew cleanup --prune=all`). Le formule installate non vengono toccate."
+        ),
     ]
 
     static let standardProtectedAreas: [ProtectedArea] = [
@@ -508,9 +728,12 @@ extension SafetyPolicy {
         "Library",
         "Library/Caches",
         "Library/Caches/Google",
+        "Library/Caches/org.swift.swiftpm",
         "Library/Developer",
         "Library/Developer/Xcode",
         ".gradle",
         ".gradle/caches",
+        ".npm",
+        ".cache",
     ]
 }

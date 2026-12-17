@@ -39,6 +39,8 @@ extension AppModel {
         switch category.id {
         case .appCaches: "Le app ricreano la cache al prossimo avvio"
         case .xcodeDerivedData: "La prossima build sarà completa"
+        case .deviceSupport: "Conserva la versione più recente di ogni dispositivo"
+        case .developerCaches: "Gli strumenti riscaricano i pacchetti quando servono"
         case .gradleCaches: "Le prossime build Gradle saranno più lente"
         case .pnpmStore: "Rimuove solo i pacchetti non usati"
         case .simulators: "Elimina i simulatori senza runtime"

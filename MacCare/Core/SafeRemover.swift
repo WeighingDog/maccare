@@ -73,11 +73,16 @@ struct SafeRemover: Sendable {
         }
         defer { close(parentFD) }
         let name = target.url.lastPathComponent
-        inspectEntry(parentFD: parentFD, name: name, displayPath: name, device: target.device, policy: target.rule.forbiddenContent, depth: 0, into: &result)
+        inspectEntry(parentFD: parentFD, name: name, relative: [name], insideToolManagedRepository: false, device: target.device, policy: target.rule.forbiddenContent, depth: 0, into: &result)
         return result
     }
 
-    private func inspectEntry(parentFD: Int32, name: String, displayPath: String, device: dev_t, policy: ForbiddenContentPolicy, depth: Int, into result: inout ContentInspection) {
+    /// - Parameters:
+    ///   - relative: componenti dal nome dell'elemento validato fino a `name` compreso.
+    ///   - insideToolManagedRepository: l'entry è dentro un repository Git ammesso da
+    ///     `allowedGitRepositoryPatterns` (la sua `.git` non è un nuovo repository dell'utente).
+    private func inspectEntry(parentFD: Int32, name: String, relative: [String], insideToolManagedRepository: Bool, device: dev_t, policy: ForbiddenContentPolicy, depth: Int, into result: inout ContentInspection) {
+        let displayPath = relative.joined(separator: "/")
         guard result.forbiddenFinding == nil else { return }
         guard depth <= maxDepth else { result.tooDeep = true; return }
         guard let info = FileStat.at(parentFD, name: name) else {
@@ -106,9 +111,13 @@ struct SafeRemover: Sendable {
             result.unreadableCount += 1
             return
         }
-        if policy.rejectGitRepositories, Self.looksLikeGitRepository(name: name, entries: entries) {
-            result.forbiddenFinding = "\(displayPath) (repository Git)"
-            return
+        var toolManaged = insideToolManagedRepository
+        if policy.rejectGitRepositories, !toolManaged, Self.looksLikeGitRepository(name: name, entries: entries) {
+            guard policy.allowsGitRepository(at: relative) else {
+                result.forbiddenFinding = "\(displayPath) (repository Git)"
+                return
+            }
+            toolManaged = true
         }
         let childFD = openat(parentFD, name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
         guard childFD >= 0 else {
@@ -117,7 +126,7 @@ struct SafeRemover: Sendable {
         }
         defer { close(childFD) }
         for entry in entries {
-            inspectEntry(parentFD: childFD, name: entry, displayPath: displayPath + "/" + entry, device: device, policy: policy, depth: depth + 1, into: &result)
+            inspectEntry(parentFD: childFD, name: entry, relative: relative + [entry], insideToolManagedRepository: toolManaged, device: device, policy: policy, depth: depth + 1, into: &result)
             if result.forbiddenFinding != nil { return }
         }
     }

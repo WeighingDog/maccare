@@ -5,6 +5,8 @@ enum CategoryID: String, CaseIterable, Codable, Sendable, Identifiable {
     // Categorie di pulizia (con azione potenzialmente disponibile)
     case appCaches
     case xcodeDerivedData
+    case deviceSupport
+    case developerCaches
     case gradleCaches
     case pnpmStore
     case simulators

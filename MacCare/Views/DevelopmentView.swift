@@ -13,7 +13,8 @@ struct DevelopmentView: View {
                     StatusText(text: "Avvia un'analisi per misurare gli strumenti di sviluppo.")
                 }
             }
-            categorySection("Xcode", [.xcodeDerivedData, .xcodeArchives, .libraryDeveloper], extra: "diag.deviceSupport")
+            categorySection("Xcode", [.xcodeDerivedData, .deviceSupport, .xcodeArchives, .libraryDeveloper])
+            categorySection("Pacchetti", [.developerCaches])
             SimulatorsSection()
             PnpmSection()
             GradleSection()

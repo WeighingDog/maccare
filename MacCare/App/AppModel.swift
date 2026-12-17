@@ -206,9 +206,11 @@ final class AppModel {
         guard case .removeContents = category.action else { return [] }
         var items: [PlannedRemoval] = []
         for location in category.cleanableLocations {
-            guard let ruleID = location.kind.ruleID,
+            guard let ruleID = location.kind.ruleID, let rule = policy.rule(id: ruleID),
                   let measurement = measurements[location.path], measurement.state.isMeasured else { continue }
-            for child in measurement.children where !child.isSymbolicLink {
+            let candidates = measurement.children.filter { !$0.isSymbolicLink }
+            let removable = rule.retention.removableNames(candidates.map(\.name))
+            for child in candidates where removable.contains(child.name) {
                 let url = location.url.appendingPathComponent(child.name, isDirectory: child.isDirectory)
                 guard policy.classify(url) == .cleanableItem(ruleID: ruleID) else { continue }
                 items.append(PlannedRemoval(ruleID: ruleID, url: url, estimatedBytes: child.allocatedBytes))
@@ -282,6 +284,26 @@ final class AppModel {
         let id: String
         let title: String
         let detail: String
+        /// Categoria aperta da «Dettagli».
+        var category: CategoryID = .systemData
+    }
+
+    /// Cartelle di versioni superate degli IDE basati su IntelliJ (impostazioni, plugin, cache, indici).
+    /// Sono in aree protette o non verificate: MacCare le misura e indica come rimuoverle dall'IDE.
+    var outdatedIDEDirectories: (bytes: Int64, names: [String]) {
+        var bytes: Int64 = 0
+        var names: [String] = []
+        let locations = categories.flatMap(\.locations).filter { $0.id.contains(".ide.") }
+        for location in locations {
+            guard let measurement = measurements[location.path], measurement.state.isMeasured else { continue }
+            let directories = measurement.children.filter { $0.isDirectory && !$0.isSymbolicLink }
+            let outdated = SystemDataInspector.outdatedIDEDirectories(directories.map(\.name))
+            for child in directories where outdated.contains(child.name) {
+                bytes += child.allocatedBytes
+                names.append(child.name)
+            }
+        }
+        return (bytes, Array(Set(names)).sorted())
     }
 
     /// Situazioni anomale da segnalare nella home, con l'intervento consigliato.
@@ -293,7 +315,16 @@ final class AppModel {
             insights.append(SystemInsight(
                 id: "stuckRuntimes",
                 title: "\(systemData.stuckRuntimeBytes.formattedBytes) bloccati in runtime dei simulatori",
-                detail: "\(stuck.map(\.name).joined(separator: ", ")) \(stuck.count == 1 ? "è" : "sono") in eliminazione ma occupa\(stuck.count == 1 ? "" : "no") ancora spazio. Riavvia il Mac per completare l'eliminazione."
+                detail: "\(stuck.map(\.name).joined(separator: ", ")) \(stuck.count == 1 ? "è" : "sono") in eliminazione ma occupa\(stuck.count == 1 ? "" : "no") ancora spazio. Riavvia il Mac per completare l'eliminazione, poi ripeti l'analisi: i simulatori rimasti senza runtime si eliminano con la manutenzione dei simulatori (Impostazioni)."
+            ))
+        }
+        let ide = outdatedIDEDirectories
+        if ide.bytes >= SystemDataInspector.ideLeftoverWarningBytes {
+            insights.append(SystemInsight(
+                id: "ideLeftovers",
+                title: "\(ide.bytes.formattedBytes) in versioni precedenti degli IDE",
+                detail: "\(SystemDataInspector.ideLeftoverSummary(ide.names)). Contengono impostazioni e cache di versioni già aggiornate: rimuovile dall'IDE con Help › Delete Leftover IDE Directories.",
+                category: .applicationSupport
             ))
         }
         if let used = systemData.swapUsedBytes, used >= SystemDataInspector.swapWarningBytes {
@@ -343,6 +374,9 @@ final class AppModel {
         if location.id == "sys.assets" {
             return SystemDataInspector.friendlyAssetName(name)
         }
+        if location.id == "sys.userTemp" {
+            return SystemDataInspector.friendlyUserTempName(name)
+        }
         if location.id == "sim.devices", let device = simulatorInventory?.device(udid: name) {
             return "\(device.name) · \(device.runtimeName)"
         }
@@ -388,7 +422,8 @@ final class AppModel {
             policy: policy,
             pnpmStorePath: pnpmResult.tool?.storePath,
             homeDotDirectories: dotDirectories,
-            includeOtherAppContainers: settings.includeOtherAppContainers
+            includeOtherAppContainers: settings.includeOtherAppContainers,
+            userTemporaryRoot: SystemDataInspector.userTemporaryRoot()
         )
         let newCategories = CategoryCatalog.categories(context)
         let requests = newCategories.flatMap { $0.locations.map { MeasurementRequest(url: $0.url, wantsBreakdown: $0.wantsBreakdown) } }

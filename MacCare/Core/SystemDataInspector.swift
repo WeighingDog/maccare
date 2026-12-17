@@ -180,6 +180,83 @@ enum SystemDataInspector {
         return (Int64(usage.xsu_used), Int64(usage.xsu_total))
     }
 
+    // MARK: Cartelle temporanee dell'utente
+
+    /// Cartella privata dell'utente in `/var/folders/xx/yyy` (contiene `T`, `C`, `X`, `0`),
+    /// ricavata da `confstr(_CS_DARWIN_USER_TEMP_DIR)`. Solo misurazione.
+    static func userTemporaryRoot() -> URL? {
+        let length = confstr(_CS_DARWIN_USER_TEMP_DIR, nil, 0)
+        guard length > 0 else { return nil }
+        var buffer = [CChar](repeating: 0, count: length)
+        guard confstr(_CS_DARWIN_USER_TEMP_DIR, &buffer, length) > 0 else { return nil }
+        let temp = String(cString: buffer)
+        let canonical = PathTools.realPath(temp) ?? temp
+        let root = URL(fileURLWithPath: canonical, isDirectory: true).deletingLastPathComponent()
+        // Prudenza: solo la struttura attesa /private/var/folders/xx/yyy.
+        let parts = StorageMath.components(root.path)
+        guard parts.count == 5, Array(parts.prefix(3)) == ["private", "var", "folders"] else { return nil }
+        return root
+    }
+
+    static func friendlyUserTempName(_ name: String) -> String {
+        switch name {
+        case "T": "File temporanei"
+        case "C": "Cache di sistema dell'utente"
+        case "X": "Copie per la verifica della firma delle app"
+        case "0": "Dati di servizio di macOS"
+        default: name
+        }
+    }
+
+    // MARK: Versioni superate degli IDE
+
+    /// Sopra questa soglia le versioni superate degli IDE vengono segnalate.
+    static let ideLeftoverWarningBytes: Int64 = 500_000_000
+
+    /// Cartella per versione di un IDE basato su IntelliJ: `WebStorm2026.1`, `AndroidStudio2025.2.2`.
+    struct IDEVersionDirectory: Hashable {
+        let product: String
+        let version: SemanticVersion
+
+        init?(_ name: String) {
+            guard let digitIndex = name.firstIndex(where: \.isNumber) else { return nil }
+            let product = String(name[..<digitIndex])
+            let rawVersion = String(name[digitIndex...])
+            guard product.count >= 2, product.allSatisfy(\.isLetter), product.first?.isUppercase == true,
+                  rawVersion.allSatisfy({ $0.isNumber || $0 == "." }),
+                  let year = rawVersion.split(separator: ".").first, year.count == 4,
+                  rawVersion.contains("."),
+                  let version = SemanticVersion(rawVersion) else { return nil }
+            self.product = product
+            self.version = version
+        }
+
+        var displayProduct: String {
+            switch product {
+            case "AndroidStudio": "Android Studio"
+            case "AndroidStudioPreview": "Android Studio Preview"
+            case "IntelliJIdea": "IntelliJ IDEA"
+            case "JetBrainsGateway": "Gateway"
+            default: product
+            }
+        }
+    }
+
+    /// Nomi delle cartelle di versioni superate: per ogni prodotto resta esclusa la versione più recente.
+    static func outdatedIDEDirectories(_ names: [String]) -> Set<String> {
+        let parsed = names.compactMap { name in IDEVersionDirectory(name).map { (name, $0) } }
+        let newest = Dictionary(grouping: parsed, by: \.1.product).mapValues { $0.map(\.1.version).max() }
+        return Set(parsed.filter { name, dir in newest[dir.product].flatMap { $0 }.map { dir.version < $0 } ?? false }.map(\.0))
+    }
+
+    /// "WebStorm (2 versioni), Android Studio (22 versioni)".
+    static func ideLeftoverSummary(_ names: [String]) -> String {
+        let counts = Dictionary(grouping: names.compactMap(IDEVersionDirectory.init), by: \.displayProduct).mapValues(\.count)
+        return counts.sorted { $0.value > $1.value }
+            .map { "\($0.key) (\($0.value) \($0.value == 1 ? "versione" : "versioni"))" }
+            .joined(separator: ", ")
+    }
+
     // MARK: Nomi leggibili
 
     /// "com_apple_MobileAsset_UAF_Siri_Understanding" → "Siri Understanding".

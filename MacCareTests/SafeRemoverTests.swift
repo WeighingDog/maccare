@@ -43,7 +43,7 @@ struct SafeRemoverTests {
 
     @Test("Salta un elemento che contiene un repository Git")
     func detectsGitRepository() throws {
-        try home.write("Library/Developer/Xcode/DerivedData/Weird/SourcePackages/checkouts/lib/.git/HEAD")
+        try home.write("Library/Developer/Xcode/DerivedData/Weird/MyCode/lib/.git/HEAD")
         let target = try validated("Library/Developer/Xcode/DerivedData/Weird")
         let inspection = remover.inspect(target)
         #expect(!inspection.isCertain)
